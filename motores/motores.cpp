@@ -26,15 +26,12 @@ File archivoCSV;
 const char* ARCHIVO_CSV = "/lecturas_motor.csv";    // Nombre del archivo con extensión .csv en la raíz del sistema de archivos
 
 
-
-
-
 //Calibración del potenciómetro
 
 const int POT_ADC_MIN = 100;
-const int POT_ADC_MAX = 3900;
+const int POT_ADC_MAX = 4096;
 const float ANGULO_MIN = 0.0;
-const float ANGULO_MAX = 180.0;
+const float ANGULO_MAX = 30.0;
 
 
 //Nota: El pin SLP está conectado a 5V en el esquema para estar siempre activo
@@ -85,9 +82,19 @@ void tareaLecturaSensores(void * pvParameters){
 
           //3. Imprimir reporte en tiempo real
 
-          Serial.printf("[NÚCLEO %d] Posición: %.1f° | Corriente: %.1f mA | Voltaje: %.2f V | Voltaje Shunt: %.2f mV | Tiempo: %.2f ms\n",
-                        xPortGetCoreID(), posicionActualGrados, corriente_mA, voltajeBus_V, shunt_mV, tiempo_ms);
+          Serial.printf("[NÚCLEO %d] Tiempo: %lu ms | Posición: %.1f ° | Corriente: %.1f mA | Voltaje: %.2f V | Voltaje Shunt: %.2f mV \n",
+                        xPortGetCoreID(), tiempo_ms, posicionActualGrados, corriente_mA, voltajeBus_V, shunt_mV);
                         
+
+          // 3.2 Imprimir reporte para exportar a CSV: (Descomentar las 2 líneas de abajo y comentar las 2 de arriba si es el caso ) 
+
+          /*
+               Serial.printf("%lu,%.1f,%.1f,%.2f,%.2f\n",
+                        xPortGetCoreID(), tiempo_ms, posicionActualGrados, corriente_mA, voltajeBus_V, shunt_mV);
+          
+          */
+         
+           
 
           // Pausa de 100 ms entre lecturas (evita saturar el bus y alimenta el watchdog)
 
@@ -100,17 +107,19 @@ void tareaLecturaSensores(void * pvParameters){
             posicionActualGrados = leerPosicionGrados();
             float corriente_mA = ina219_1.getCurrent_mA();
             float voltajeBus_V = ina219_1.getBusVoltage_V();
+            float shunt_mV = ina219_1.getShuntVoltage_mV();
             unsigned long tiempo_ms = millis();
+            
             
             //Guardar fila de datos en la flash interna en formato CSV
 
-            guardarEnFlashCSV(tiempo_ms, posicionActualGrados, corriente_mA, voltajeBus_V);
+            guardarEnFlashCSV(tiempo_ms, posicionActualGrados, corriente_mA, voltajeBus_V, shunt_mV);
 
             
             //Opcional: mostrar configuración corta por monitor serie
 
             Serial.printf("[CSV GUARDADO] %lu, %.1f, %.1f, %.2f\n",
-                                tiempo_ms, posicionActualGrados, corriente_mA, voltajeBus_V);
+                                tiempo_ms, posicionActualGrados, corriente_mA, voltajeBus_V, shunt_mV);
 
             
            // Guardar cada 500 ms (ajustable según la duración de la prueba)
@@ -147,11 +156,6 @@ void tareaControlMotor(void * pvParameters){
             //ledcWrite(0, 180);     //Otra forma de aplicar PWM, preferible no usar 
             vTaskDelay(pdMS_TO_TICKS(3000));  // Esperar 3 segundos sin bloquear la lectura
 
-            //Leer y mostrar datos de consumo del sensor INA219
-
-            leerSensorINA219();
-
-        
 
           //------------------------------------------
           // B) Frenado / Parada del motor
@@ -216,6 +220,13 @@ void setup(){
     }
     Serial.println("INA219 Detectado Correctamente.");
 
+    //ina219_1.setCalibration_32V_2A();
+    ina219_1.setCalibration_32V_1A();
+    //ina219_1.setCalibration_16V_400mA();
+    
+
+    Serial.println("Tiempo_ms, Posicion_deg, Corriente_mA, Voltaje_V, Voltaje_Shunt_mV");   //Se imprime la cabecera csv una sola vez al arrancar
+
     
 
     //Creación de la tarea de sensores en el NÚCLEO 0
@@ -251,8 +262,6 @@ void setup(){
 
 
     //1. Método de exportación desde el puerto serie a la PC
-
-    Serial.println("Tiempo_ms, Posicion_deg, Corriente_mA, Voltaje_V, Voltaje_Shunt_mV");   //Se imprime la cabecera csv una sola vez al arrancar
     //En task 1 se añade unsigned long tiempo_ms = millis() y se incluye en el reporte en tiempo real, Serial.printf(....., tiempo_ms)
 
 }
@@ -263,14 +272,46 @@ void loop(){
 
       //El loop principal queda libre ya que las tareas corren independientemente en sus núcleos
       vTaskDelay(pdMS_TO_TICKS(1000));
+
+   /*  Descomentar este código si se quiere guardar el csv en la flash de la ESP
+
+       if (Serial.available()) {
+            char cmd = Serial.read();
+            if (cmd == 'R' || cmd == 'r') {
+                vTaskSuspend(TareaSensor); // Pausa lecturas mientras lee el archivo
+                leerArchivoCSV();
+                vTaskResume(TareaSensor);
+            } else if (cmd == 'D' || cmd == 'd') {
+                vTaskSuspend(TareaSensor);
+                LittleFS.remove(ARCHIVO_CSV);
+                inicializarFlashCSV();
+                Serial.println("CSV reiniciado.");
+                vTaskResume(TareaSensor);
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
+       }
+        
+    */
         
 }
+
+
+
+// =============== FUNCIONES AUXILIARES ====================
+
+
+
 
 //-------------------------------------------------
 // Función para Leer Tensión y Corriente del INA219
 //-------------------------------------------------
 
 void leerSensorINA219(){
+
+       //Esta función es del código anterior, en este la tarea de control del motor ya se hace cargo de leer los sensores, por lo que no se debe usar
+       //Si se va a usar esta función, hay que hacer que no se ejecuten las tareas y que la ESP trabaje de forma secuencial
+
 
        float busVoltage_V = ina219_1.getBusVoltage_V();    //Tensión en la carga
        float shuntVoltage_mV = ina219_1.getShuntVoltage_mV(); // Caída de tensión en R0.1
@@ -279,7 +320,7 @@ void leerSensorINA219(){
        
        Serial.println("--- Lectura INA219 ---");
        Serial.print("Voltaje de Bus: "); Serial.print(busVoltage_V); Serial.println(" V");
-       Serial.print("Voltaje Shunt: "); Serial.print(shuntVoltage_mV); Serial.println(" V");   
+       Serial.print("Voltaje Shunt: "); Serial.print(shuntVoltage_mV); Serial.println(" mV");   
        Serial.print("Voltaje en Carga: "); Serial.print(loadVoltage_V); Serial.println( "V");
        Serial.print("Corriente Consumo: "); Serial.print(current_mA); Serial.println(" mA");
        
@@ -350,7 +391,7 @@ void guardarLecturaSD(unsigned long tiempo, float pos, float corriente, float vo
 }
 
 // -------- EXPORTACIÓN A FICHERO CSV --------
-// 3. Método de almacenamiento autónomo en tarjeta sd
+// 3. Método de almacenamiento autónomo en la memoria flash de la ESP32
 //---- Funciones auxiliares para este método---------
 
 
@@ -415,7 +456,7 @@ void leerArchivoCSV(){
       Serial.println("-----\n COMIENZO DEL ARCHIVO CSV ------");
       while(archivo.available()){
 
-          Serial.println(archivo.read());
+          Serial.write(archivo.read());
       }
 
       archivo.close();
